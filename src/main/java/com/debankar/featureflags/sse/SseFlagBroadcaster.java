@@ -27,18 +27,9 @@ public class SseFlagBroadcaster {
         emitters.put(id, emitter);
         log.debug("SSE client connected: {}", id);
 
-        emitter.onCompletion(() -> {
-            emitters.remove(id);
-            log.debug("SSE client disconnected: {}", id);
-        });
-        emitter.onTimeout(() -> {
-            emitters.remove(id);
-            log.debug("SSE client timed out: {}", id);
-        });
-        emitter.onError(e -> {
-            emitters.remove(id);
-            log.debug("SSE client error, removing: {}", id);
-        });
+        emitter.onCompletion(() -> onEmitterCompletion(id));
+        emitter.onTimeout(() -> onEmitterTimeout(id));
+        emitter.onError(e -> onEmitterError(id));
 
         return emitter;
     }
@@ -58,5 +49,20 @@ public class SseFlagBroadcaster {
 
     public int getActiveConnectionCount() {
         return emitters.size();
+    }
+
+    void onEmitterCompletion(String id) {
+        emitters.remove(id);
+        log.debug("SSE client disconnected: {}", id);
+    }
+
+    void onEmitterTimeout(String id) {
+        emitters.remove(id);
+        log.debug("SSE client timed out: {}", id);
+    }
+
+    void onEmitterError(String id) {
+        emitters.remove(id);
+        log.debug("SSE client error, removing: {}", id);
     }
 }

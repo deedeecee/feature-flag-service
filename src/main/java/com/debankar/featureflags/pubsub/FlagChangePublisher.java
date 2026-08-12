@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Component;
 
@@ -21,10 +22,19 @@ public class FlagChangePublisher {
     private final RedisTemplate<String, String> redisTemplate;
     private final ObjectMapper objectMapper;
 
-    public FlagChangePublisher(
-            RedisTemplate<String, String> redisTemplate) {
+    @Autowired
+    public FlagChangePublisher(RedisTemplate<String, String> redisTemplate) {
+        this(redisTemplate, defaultObjectMapper());
+    }
+
+    FlagChangePublisher(RedisTemplate<String, String> redisTemplate,
+                        ObjectMapper objectMapper) {
         this.redisTemplate = redisTemplate;
-        this.objectMapper  = new ObjectMapper()
+        this.objectMapper  = objectMapper;
+    }
+
+    private static ObjectMapper defaultObjectMapper() {
+        return new ObjectMapper()
                 .registerModule(new JavaTimeModule())
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     }
@@ -36,7 +46,7 @@ public class FlagChangePublisher {
             log.debug("Published flag change for: {}", flag.getKey());
         } catch (JsonProcessingException e) {
             log.error("Failed to publish flag change for '{}': {}",
-                      flag.getKey(), e.getMessage());
+                    flag.getKey(), e.getMessage());
         }
     }
 }
