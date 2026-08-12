@@ -131,6 +131,8 @@ POST /evaluate
 | Springdoc OpenAPI | 2.8.0   | Swagger UI and API docs |
 | JUnit 5 | 5.11.4  | Unit testing |
 | AssertJ | 3.26.3  | Fluent test assertions |
+| Mockito | Bundled via spring-boot-starter-test | Mocking framework for unit and controller tests |
+| JaCoCo | 0.8.12  | Test coverage instrumentation and HTML/CSV reporting |
 
 ---
 
@@ -205,10 +207,32 @@ feature-flag-service/
 │   │
 │   └── test/
 │       └── java/com/debankar/featureflags/
-│           └── engine/
+│           ├── engine/
 │           │   ├── FlagEvaluatorTest.java
 │           │   ├── PercentageRollerTest.java
-│           │   └── RuleMatcherServiceTest.java
+│           │   ├── RuleMatcherServiceTest.java
+│           │   └── VariantSelectorTest.java
+│           │
+│           ├── cache/
+│           │   ├── FlagMapperTest.java
+│           │   └── FlagCacheServiceTest.java
+│           │
+│           ├── api/
+│           │   ├── AdminFlagControllerTest.java
+│           │   ├── EvaluationControllerTest.java
+│           │   └── GlobalExceptionHandlerTest.java
+│           │
+│           ├── sse/
+│           │   └── SseFlagBroadcasterTest.java
+│           │
+│           ├── pubsub/
+│           │   ├── FlagChangeListenerTest.java
+│           │   └── FlagChangePublisherTest.java
+│           │
+│           ├── analytics/
+│           │   ├── ImpressionLoggerTest.java
+│           │   └── MetricsServiceTest.java
+│           │
 │           └── FeatureFlagServiceApplicationTests.java
 ├── docker-compose.yml
 ├── Makefile
@@ -852,35 +876,56 @@ CLIENT_API_KEY=my-custom-client-key
 
 ## Running Tests
 
-The test suite is divided into two categories.
-
-### Unit tests
-
-Pure Java tests with no external dependencies. They test the evaluation engine in isolation and run in under 5 seconds.
+The test suite covers the full application — evaluation logic, caching, REST controllers, SSE broadcasting, Redis pub/sub, and metrics — using JUnit 5, Mockito, and Spring's `MockMvc`. It's a fast, fully self-contained unit/component suite: no Docker, no live Postgres or Redis instance required to run it.
 
 ```bash
 make test
 ```
 
+This runs `./mvnw test`, which also generates a JaCoCo coverage report as part of the `test` phase.
+
 **Test classes:**
 
-| Class | What it tests |
-|---|---|
-| `FlagEvaluatorTest` | All evaluation branches — killswitch, targeting, rollout, default, A/B |
-| `PercentageRollerTest` | Consistent hashing — boundary conditions, stability, distribution |
-| `RuleMatcherServiceTest` | All six targeting operators with matching and non-matching inputs |
+| Class | Package | What it tests |
+|---|---|---|
+| `FlagEvaluatorTest` | `engine` | All evaluation branches — killswitch, targeting, rollout, default, A/B |
+| `PercentageRollerTest` | `engine` | Consistent hashing — boundary conditions, stability, distribution |
+| `RuleMatcherServiceTest` | `engine` | All six targeting operators with matching and non-matching inputs |
+| `VariantSelectorTest` | `engine` | Stable variant assignment and weighted distribution across simulated users |
+| `FlagMapperTest` | `cache` | Entity ↔ domain mapping, including malformed/empty targeting rules and variants |
+| `FlagCacheServiceTest` | `cache` | Cache hit/miss paths, TTL on write, malformed-JSON handling, invalidation |
+| `AdminFlagControllerTest` | `api` | Full CRUD flow, validation, conflict/not-found handling, stats endpoint |
+| `EvaluationControllerTest` | `api` | Cache-hit and cache-miss evaluation paths, batch evaluation, validation |
+| `GlobalExceptionHandlerTest` | `api` | Every exception branch — not found, validation, malformed body, unexpected errors |
+| `SseFlagBroadcasterTest` | `sse` | Emitter registration, cleanup on completion/timeout/error, broadcast + stale-connection removal |
+| `FlagChangeListenerTest` | `pubsub` | Redis pub/sub message handling, including malformed payloads |
+| `FlagChangePublisherTest` | `pubsub` | Publish success path and serialization-failure handling |
+| `ImpressionLoggerTest` | `analytics` | Async impression logging, including repository failure handling |
+| `MetricsServiceTest` | `analytics` | Timer/counter recording and the active-connections gauge |
+| `FeatureFlagServiceApplicationTests` | (root) | Spring context loads successfully |
 
-**Coverage targets:** 95%+ line coverage on the `engine` package.
+**Current coverage (JaCoCo):** 89% instruction coverage, 66% branch coverage, across 73 tests.
+
+| Package | Instruction coverage | Notes |
+|---|---|---|
+| `engine`, `api`, `pubsub`, `analytics` | 93–100% | Core business logic — fully covered |
+| `cache`, `sse`, `api.dto` | 90–97% | Near-complete; a few edge cases untested |
+| `domain`, `persistence` | 80–87% | JPA entities and DTOs — plain getters/setters largely untested by design |
+| `config` | 56% | Spring wiring (`SecurityConfig`, `RedisConfig`, etc.) — intentionally untested; low risk relative to setup cost |
+
+### Viewing the coverage report
+
+After `make test` (or `./mvnw test`) completes, open: `target/site/jacoco/index.html` in a browser for a full drill-down by package and class. Raw numbers are also in `target/site/jacoco/jacoco.csv`.
 
 ### Unit test output
 
 A successful run looks like:
 
-```
-[INFO] Tests run: 5, Failures: 0, Errors: 0  ← FlagEvaluatorTest
-[INFO] Tests run: 4, Failures: 0, Errors: 0  ← PercentageRollerTest
-[INFO] Tests run: 7, Failures: 0, Errors: 0  ← RuleMatcherServiceTest
+```bash
+[INFO] Tests run: 73, Failures: 0, Errors: 0, Skipped: 0
+[INFO] ------------------------------------------------------------------------
 [INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
 ```
 
 ---
