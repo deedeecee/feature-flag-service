@@ -28,7 +28,8 @@ public class MetricsService {
     @PostConstruct
     public void init() {
         evaluationTimer = Timer.builder("feature_flag.evaluation.latency")
-                .description("Time taken to evaluate a feature flag")
+                .description("Time to resolve (cache lookup included) and evaluate a flag")
+                .publishPercentileHistogram()
                 .register(meterRegistry);
 
         cacheMissCounter = Counter.builder("feature_flag.cache.miss")

@@ -1,6 +1,7 @@
 package com.debankar.featureflags.api;
 
 import com.debankar.featureflags.analytics.ImpressionLogger;
+import com.debankar.featureflags.analytics.MetricsService;
 import com.debankar.featureflags.cache.FlagCacheService;
 import com.debankar.featureflags.cache.FlagMapper;
 import com.debankar.featureflags.domain.Flag;
@@ -35,6 +36,7 @@ class EvaluationControllerTest {
     @Mock private FlagCacheService flagCacheService;
     @Mock private FlagRepository flagRepository;
     @Mock private ImpressionLogger impressionLogger;
+    @Mock private MetricsService metricsService;
     private final FlagEvaluator flagEvaluator = new FlagEvaluator(
             new RuleMatcherService(), new PercentageRoller(), new VariantSelector());
     private final FlagMapper flagMapper = new FlagMapper();
@@ -44,7 +46,8 @@ class EvaluationControllerTest {
     @BeforeEach
     void setUp() {
         EvaluationController controller = new EvaluationController(
-                flagCacheService, flagRepository, flagEvaluator, flagMapper, impressionLogger);
+                flagCacheService, flagRepository, flagEvaluator, flagMapper, impressionLogger,
+                metricsService);
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
@@ -138,5 +141,43 @@ class EvaluationControllerTest {
                         .content(body))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(2)));
+    }
+
+    @Test
+    void evaluateRecordsTheEvaluationLatency() throws Exception {
+        Flag flag = new Flag(UUID.randomUUID(), "checkout-v2", "Checkout V2",
+                true, 100, null, null, OffsetDateTime.now(), OffsetDateTime.now());
+        when(flagCacheService.getFlag("checkout-v2")).thenReturn(Optional.of(flag));
+
+        mockMvc.perform(post("/evaluate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"flagKey\":\"checkout-v2\",\"userId\":\"user-1\"}"))
+                .andExpect(status().isOk());
+
+        verify(metricsService).recordEvaluation(anyLong());
+    }
+
+    @Test
+    void evaluateToleratesNullAttributeValues() throws Exception {
+        Flag flag = new Flag(UUID.randomUUID(), "checkout-v2", "Checkout V2",
+                true, 100, null, null, OffsetDateTime.now(), OffsetDateTime.now());
+        when(flagCacheService.getFlag("checkout-v2")).thenReturn(Optional.of(flag));
+
+        mockMvc.perform(post("/evaluate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"flagKey\":\"checkout-v2\",\"userId\":\"user-1\","
+                                + "\"attributes\":{\"country\":null,\"plan\":\"pro\"}}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.enabled").value(true));
+    }
+
+    @Test
+    void evaluateRejectsAnOverlongUserId() throws Exception {
+        String longUser = "u".repeat(300);
+
+        mockMvc.perform(post("/evaluate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"flagKey\":\"checkout-v2\",\"userId\":\"" + longUser + "\"}"))
+                .andExpect(status().isBadRequest());
     }
 }

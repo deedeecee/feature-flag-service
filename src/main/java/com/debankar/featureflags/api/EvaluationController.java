@@ -1,6 +1,7 @@
 package com.debankar.featureflags.api;
 
 import com.debankar.featureflags.analytics.ImpressionLogger;
+import com.debankar.featureflags.analytics.MetricsService;
 import com.debankar.featureflags.api.dto.EvaluateRequest;
 import com.debankar.featureflags.api.dto.EvaluateResponseDto;
 import com.debankar.featureflags.cache.FlagCacheService;
@@ -27,23 +28,28 @@ public class EvaluationController {
     private final FlagEvaluator     flagEvaluator;
     private final FlagMapper        flagMapper;
     private final ImpressionLogger  impressionLogger;
+    private final MetricsService    metricsService;
 
     public EvaluationController(
             FlagCacheService flagCacheService,
             FlagRepository flagRepository,
             FlagEvaluator flagEvaluator,
             FlagMapper flagMapper,
-            ImpressionLogger impressionLogger) {
+            ImpressionLogger impressionLogger,
+            MetricsService metricsService) {
         this.flagCacheService  = flagCacheService;
         this.flagRepository    = flagRepository;
         this.flagEvaluator     = flagEvaluator;
         this.flagMapper        = flagMapper;
         this.impressionLogger  = impressionLogger;
+        this.metricsService    = metricsService;
     }
 
     @PostMapping
     public EvaluateResponseDto evaluate(
             @Valid @RequestBody EvaluateRequest request) {
+
+        long startNanos = System.nanoTime();
 
         Flag flag = resolveFlag(request.getFlagKey());
 
@@ -52,6 +58,8 @@ public class EvaluationController {
                 request.getAttributes());
 
         EvaluateResponse result = flagEvaluator.evaluate(flag, ctx);
+
+        metricsService.recordEvaluation(System.nanoTime() - startNanos);
 
         impressionLogger.logAsync(
                 request.getFlagKey(),

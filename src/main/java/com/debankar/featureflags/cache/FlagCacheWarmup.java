@@ -33,11 +33,19 @@ public class FlagCacheWarmup implements ApplicationRunner {
         log.info("Starting Redis cache warmup...");
         List<FlagEntity> entities = flagRepository.findAll();
 
-        entities.stream()
-                .map(flagMapper::toDomain)
-                .forEach(flagCacheService::putFlag);
+        int loaded = 0;
+        for (FlagEntity entity : entities) {
+            try {
+                flagCacheService.putFlag(flagMapper.toDomain(entity));
+                loaded++;
+            } catch (RuntimeException e) {
+                // One bad row must not prevent the service from starting.
+                log.error("Skipping flag '{}' during cache warmup: {}",
+                        entity.getKey(), e.getMessage());
+            }
+        }
 
-        log.info("Cache warmup complete — loaded {} flag(s) into Redis.",
-                entities.size());
+        log.info("Cache warmup complete — loaded {} of {} flag(s) into Redis.",
+                loaded, entities.size());
     }
 }

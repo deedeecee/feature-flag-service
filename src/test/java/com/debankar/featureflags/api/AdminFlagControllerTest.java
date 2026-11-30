@@ -205,4 +205,54 @@ class AdminFlagControllerTest {
         entity.setRolloutPercentage(50);
         return entity;
     }
+
+    @Test
+    void createFlagReturns400AndStoresNothingForAnUnknownOperator() throws Exception {
+        String body = """
+                {"key":"bad-rule","name":"Bad","enabled":true,"rolloutPercentage":10,
+                 "targetingRules":[{"attribute":"plan","operator":"EQUAL","value":"pro"}]}
+                """;
+
+        mockMvc.perform(post("/admin/flags")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.details[0]").value(org.hamcrest.Matchers.containsString("operator")));
+
+        verify(flagRepository, never()).save(any(FlagEntity.class));
+        verify(flagCacheService, never()).putFlag(any());
+    }
+
+    @Test
+    void createFlagReturns400WhenVariantWeightsDoNotSumTo100() throws Exception {
+        String body = """
+                {"key":"bad-weights","name":"Bad","enabled":true,"rolloutPercentage":100,
+                 "variants":[{"name":"A","weight":60},{"name":"B","weight":60}]}
+                """;
+
+        mockMvc.perform(post("/admin/flags")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest());
+
+        verify(flagRepository, never()).save(any(FlagEntity.class));
+    }
+
+    @Test
+    void createFlagAcceptsValidRulesAndVariants() throws Exception {
+        when(flagRepository.existsByKey("good-flag")).thenReturn(false);
+        when(flagRepository.save(any(FlagEntity.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+
+        String body = """
+                {"key":"good-flag","name":"Good","enabled":true,"rolloutPercentage":100,
+                 "targetingRules":[{"attribute":"plan","operator":"EQUALS","value":"enterprise"}],
+                 "variants":[{"name":"A","weight":50},{"name":"B","weight":50}]}
+                """;
+
+        mockMvc.perform(post("/admin/flags")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isCreated());
+    }
 }

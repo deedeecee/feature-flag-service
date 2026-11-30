@@ -88,4 +88,55 @@ class FlagMapperTest {
         assertThat(entity.isEnabled()).isTrue();
         assertThat(entity.getRolloutPercentage()).isEqualTo(75);
     }
+
+    @Test
+    void toDomainSkipsRulesWithAnUnknownOperatorInsteadOfThrowing() {
+        FlagEntity entity = new FlagEntity();
+        entity.setKey("bad-op");
+        entity.setTargetingRules(List.of(
+                Map.of("attribute", "plan", "operator", "EQUAL", "value", "pro"),
+                Map.of("attribute", "plan", "operator", "EQUALS", "value", "pro")));
+
+        Flag flag = mapper.toDomain(entity);
+
+        assertThat(flag.getTargetingRules()).hasSize(1);
+        assertThat(flag.getTargetingRules().get(0).getOperator()).isEqualTo(TargetingOperator.EQUALS);
+    }
+
+    @Test
+    void toDomainSkipsRulesMissingAttributeOperatorOrValue() {
+        FlagEntity entity = new FlagEntity();
+        entity.setKey("incomplete");
+        entity.setTargetingRules(List.of(
+                Map.of("operator", "EQUALS", "value", "pro"),
+                Map.of("attribute", "plan", "value", "pro"),
+                Map.of("attribute", "plan", "operator", "EQUALS")));
+
+        assertThat(mapper.toDomain(entity).getTargetingRules()).isEmpty();
+    }
+
+    @Test
+    void toDomainAcceptsNumericRuleValues() {
+        FlagEntity entity = new FlagEntity();
+        entity.setTargetingRules(List.of(
+                Map.of("attribute", "age", "operator", "GREATER_THAN", "value", 18)));
+
+        Flag flag = mapper.toDomain(entity);
+
+        assertThat(flag.getTargetingRules()).hasSize(1);
+        assertThat(flag.getTargetingRules().get(0).getValue()).isEqualTo("18");
+    }
+
+    @Test
+    void toDomainSkipsVariantsWithoutAName() {
+        FlagEntity entity = new FlagEntity();
+        entity.setVariants(List.of(
+                Map.of("weight", 50),
+                Map.of("name", "control", "weight", 50)));
+
+        Flag flag = mapper.toDomain(entity);
+
+        assertThat(flag.getVariants()).hasSize(1);
+        assertThat(flag.getVariants().get(0).getName()).isEqualTo("control");
+    }
 }
