@@ -1,6 +1,8 @@
 package com.debankar.featureflags.config;
 
 import com.debankar.featureflags.pubsub.FlagChangeListener;
+import io.lettuce.core.ClientOptions;
+import org.springframework.boot.autoconfigure.data.redis.LettuceClientConfigurationBuilderCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
@@ -11,6 +13,20 @@ import org.springframework.data.redis.serializer.StringRedisSerializer;
 
 @Configuration
 public class RedisConfig {
+
+    /**
+     * By default Lettuce queues commands while the connection is down and only
+     * fails them after the command timeout. Rejecting immediately lets the cache
+     * layer fall back to Postgres at once.
+     */
+    @Bean
+    public LettuceClientConfigurationBuilderCustomizer lettuceFailFastCustomizer() {
+        return builder -> builder.clientOptions(ClientOptions.builder()
+                .autoReconnect(true)
+                .disconnectedBehavior(ClientOptions.DisconnectedBehavior.REJECT_COMMANDS)
+                .build());
+    }
+
     @Bean
     public RedisTemplate<String, String> redisTemplate(
             RedisConnectionFactory connectionFactory) {

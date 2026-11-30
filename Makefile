@@ -21,7 +21,7 @@ build:
 	./mvnw package -DskipTests
 
 run:
-	./mvnw spring-boot:run -Dspring-boot.run.profiles=local
+	./mvnw spring-boot:run
 
 test:
 	./mvnw test
