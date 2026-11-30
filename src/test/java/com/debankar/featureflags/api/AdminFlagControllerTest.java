@@ -255,4 +255,45 @@ class AdminFlagControllerTest {
                         .content(body))
                 .andExpect(status().isCreated());
     }
+
+    @Test
+    void updateFlagReturns400WhenTheBodyKeyDiffersFromThePathKey() throws Exception {
+        String body = """
+                {"key":"another-key","name":"Renamed","enabled":true,"rolloutPercentage":10}
+                """;
+
+        mockMvc.perform(put("/admin/flags/checkout-v2")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest());
+
+        verify(flagRepository, never()).save(any(FlagEntity.class));
+        verify(flagCacheService, never()).putFlag(any());
+    }
+
+    @Test
+    void deleteFlagPublishesADeletionEvent() throws Exception {
+        when(flagRepository.findByKey("old-flag")).thenReturn(Optional.of(sampleEntity("old-flag")));
+
+        mockMvc.perform(delete("/admin/flags/old-flag"))
+                .andExpect(status().isNoContent());
+
+        verify(flagChangePublisher).publishDeleted("old-flag");
+    }
+
+    @Test
+    void createFlagReturns409WhenTheDatabaseRejectsADuplicate() throws Exception {
+        when(flagRepository.existsByKey("race-flag")).thenReturn(false);
+        when(flagRepository.save(any(FlagEntity.class)))
+                .thenThrow(new org.springframework.dao.DataIntegrityViolationException("duplicate key"));
+
+        String body = """
+                {"key":"race-flag","name":"Race","enabled":false,"rolloutPercentage":0}
+                """;
+
+        mockMvc.perform(post("/admin/flags")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isConflict());
+    }
 }

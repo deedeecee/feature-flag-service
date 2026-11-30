@@ -87,6 +87,53 @@ class SseFlagBroadcasterTest {
         assertThat(broadcaster.getActiveConnectionCount()).isZero();
     }
 
+    @Test
+    void broadcastRemovesOnlyTheFailingEmitterWhenSendThrowsIllegalState() throws Exception {
+        SseEmitter completed = mock(SseEmitter.class);
+        SseEmitter healthy = mock(SseEmitter.class);
+        doThrow(new IllegalStateException("already completed"))
+                .when(completed).send(any(SseEmitter.SseEventBuilder.class));
+        seedEmitter("completed", completed);
+        seedEmitter("healthy", healthy);
+
+        broadcaster.broadcast(sampleFlag());
+
+        verify(healthy).send(any(SseEmitter.SseEventBuilder.class));
+        assertThat(broadcaster.getActiveConnectionCount()).isEqualTo(1);
+    }
+
+    @Test
+    void broadcastDeletedSendsToEveryEmitter() throws Exception {
+        SseEmitter mockEmitter = mock(SseEmitter.class);
+        seedEmitter("client-1", mockEmitter);
+
+        broadcaster.broadcastDeleted("old-flag");
+
+        verify(mockEmitter).send(any(SseEmitter.SseEventBuilder.class));
+    }
+
+    @Test
+    void heartbeatKeepsHealthyEmittersAndDropsDeadOnes() throws Exception {
+        SseEmitter healthy = mock(SseEmitter.class);
+        SseEmitter dead = mock(SseEmitter.class);
+        doThrow(new IOException("broken pipe"))
+                .when(dead).send(any(SseEmitter.SseEventBuilder.class));
+        seedEmitter("healthy", healthy);
+        seedEmitter("dead", dead);
+
+        broadcaster.heartbeat();
+
+        verify(healthy).send(any(SseEmitter.SseEventBuilder.class));
+        assertThat(broadcaster.getActiveConnectionCount()).isEqualTo(1);
+    }
+
+    @Test
+    void heartbeatDoesNothingWithoutConnections() {
+        broadcaster.heartbeat();
+
+        assertThat(broadcaster.getActiveConnectionCount()).isZero();
+    }
+
     private Flag sampleFlag() {
         return new Flag(UUID.randomUUID(), "checkout-v2", "Checkout V2",
                 true, 100, null, null, OffsetDateTime.now(), OffsetDateTime.now());

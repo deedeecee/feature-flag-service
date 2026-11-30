@@ -7,13 +7,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
@@ -77,7 +78,7 @@ class FlagCacheServiceTest {
 
         cacheService.putFlag(flag);
 
-        verify(valueOperations).set(eq("flag:checkout-v2"), anyString(), eq(24L), eq(TimeUnit.HOURS));
+        verify(valueOperations).set(eq("flag:checkout-v2"), anyString(), eq(Duration.ofSeconds(3600)));
     }
 
     @Test
@@ -85,5 +86,76 @@ class FlagCacheServiceTest {
         cacheService.invalidateFlag("checkout-v2");
 
         verify(redisTemplate).delete("flag:checkout-v2");
+    }
+
+    @Test
+    void putFlagUsesTheConfiguredTtl() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        FlagCacheService custom = new FlagCacheService(redisTemplate, metricsService, 120L);
+
+        custom.putFlag(sampleFlag());
+
+        verify(valueOperations).set(eq("flag:checkout-v2"), anyString(), eq(Duration.ofSeconds(120)));
+    }
+
+    @Test
+    void getFlagTreatsARedisFailureAsAMissAndCountsTheError() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.get("flag:checkout-v2"))
+                .thenThrow(new RedisConnectionFailureException("redis down"));
+
+        Optional<Flag> result = cacheService.getFlag("checkout-v2");
+
+        assertThat(result).isEmpty();
+        verify(metricsService).recordCacheError();
+        verify(metricsService, never()).recordCacheMiss();
+    }
+
+    @Test
+    void putFlagSwallowsARedisFailureAndEvictsTheKey() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        doThrow(new RedisConnectionFailureException("redis down"))
+                .when(valueOperations).set(anyString(), anyString(), any(Duration.class));
+
+        cacheService.putFlag(sampleFlag());
+
+        verify(metricsService).recordCacheError();
+        verify(redisTemplate).delete("flag:checkout-v2");
+    }
+
+    @Test
+    void putFlagIfAbsentOnlyWritesWhenTheKeyIsAbsent() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+
+        cacheService.putFlagIfAbsent(sampleFlag());
+
+        verify(valueOperations).setIfAbsent(eq("flag:checkout-v2"), anyString(), eq(Duration.ofSeconds(3600)));
+        verify(valueOperations, never()).set(anyString(), anyString(), any(Duration.class));
+    }
+
+    @Test
+    void putFlagIfAbsentSwallowsARedisFailure() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class)))
+                .thenThrow(new RedisConnectionFailureException("redis down"));
+
+        cacheService.putFlagIfAbsent(sampleFlag());
+
+        verify(metricsService).recordCacheError();
+    }
+
+    @Test
+    void invalidateFlagSwallowsARedisFailure() {
+        when(redisTemplate.delete("flag:checkout-v2"))
+                .thenThrow(new RedisConnectionFailureException("redis down"));
+
+        cacheService.invalidateFlag("checkout-v2");
+
+        verify(metricsService).recordCacheError();
+    }
+
+    private Flag sampleFlag() {
+        return new Flag(UUID.randomUUID(), "checkout-v2", "Checkout V2",
+                true, 50, null, null, OffsetDateTime.now(), OffsetDateTime.now());
     }
 }

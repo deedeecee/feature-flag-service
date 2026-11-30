@@ -18,6 +18,7 @@ public class MetricsService {
     private Timer evaluationTimer;
     private Counter cacheMissCounter;
     private Counter cacheHitCounter;
+    private Counter cacheErrorCounter;
 
     public MetricsService(MeterRegistry meterRegistry,
                           SseFlagBroadcaster sseBroadcaster) {
@@ -40,6 +41,10 @@ public class MetricsService {
                 .description("Number of Redis cache hits")
                 .register(meterRegistry);
 
+        cacheErrorCounter = Counter.builder("feature_flag.cache.error")
+                .description("Number of Redis errors handled by falling back")
+                .register(meterRegistry);
+
         meterRegistry.gauge(
                 "feature_flag.sse.connections.active",
                 sseBroadcaster,
@@ -56,5 +61,9 @@ public class MetricsService {
 
     public void recordCacheHit() {
         cacheHitCounter.increment();
+    }
+
+    public void recordCacheError() {
+        cacheErrorCounter.increment();
     }
 }

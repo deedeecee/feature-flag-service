@@ -2,8 +2,11 @@ package com.debankar.featureflags.api;
 
 import com.debankar.featureflags.api.dto.ErrorResponse;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -71,6 +74,50 @@ public class GlobalExceptionHandler {
         return ResponseEntity
                 .badRequest()
                 .body(body);
+    }
+
+    // 400 — programmatic bean validation (for example, batch elements)
+    @ExceptionHandler(ConstraintViolationException.class)
+    public ResponseEntity<ErrorResponse> handleConstraintViolation(
+            ConstraintViolationException ex,
+            HttpServletRequest request) {
+
+        List<String> details = ex.getConstraintViolations()
+                .stream()
+                .map(ConstraintViolation::getMessage)
+                .sorted()
+                .toList();
+
+        log.warn("Constraint violation on {}: {}", request.getRequestURI(), details);
+
+        ErrorResponse body = ErrorResponse.builder()
+                .status(HttpStatus.BAD_REQUEST.value())
+                .error("Bad Request")
+                .message("Validation failed")
+                .path(request.getRequestURI())
+                .details(details)
+                .build();
+
+        return ResponseEntity.badRequest().body(body);
+    }
+
+    // 409 — unique constraint or other integrity violation (for example, a racing create)
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ErrorResponse> handleDataIntegrity(
+            DataIntegrityViolationException ex,
+            HttpServletRequest request) {
+
+        log.warn("Data integrity violation on {}: {}",
+                 request.getRequestURI(), ex.getMostSpecificCause().getMessage());
+
+        ErrorResponse body = ErrorResponse.builder()
+                .status(HttpStatus.CONFLICT.value())
+                .error("Conflict")
+                .message("The request conflicts with existing data")
+                .path(request.getRequestURI())
+                .build();
+
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
     }
 
     // 400 — Malformed JSON body

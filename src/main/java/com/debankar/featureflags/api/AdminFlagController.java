@@ -69,6 +69,7 @@ public class AdminFlagController {
         }
 
         FlagEntity entity = new FlagEntity();
+        entity.setKey(request.getKey());
         applyRequest(entity, request);
         FlagEntity saved = flagRepository.save(entity);
 
@@ -83,6 +84,14 @@ public class AdminFlagController {
     public FlagResponse updateFlag(
             @PathVariable String key,
             @Valid @RequestBody FlagRequest request) {
+
+        // Keys are immutable: a rename would orphan the old cache entry and break
+        // every client that still references the old key.
+        if (!key.equals(request.getKey())) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "The key in the request body must match the key in the path");
+        }
 
         FlagEntity entity = flagRepository.findByKey(key)
                 .orElseThrow(() -> new ResponseStatusException(
@@ -106,6 +115,7 @@ public class AdminFlagController {
 
         flagRepository.delete(entity);
         flagCacheService.invalidateFlag(key);
+        flagChangePublisher.publishDeleted(key);
 
         return ResponseEntity.noContent().build();
     }
@@ -133,7 +143,6 @@ public class AdminFlagController {
 
     private void applyRequest(FlagEntity entity,
                               FlagRequest request) {
-        entity.setKey(request.getKey());
         entity.setName(request.getName());
         entity.setEnabled(request.isEnabled());
         entity.setRolloutPercentage(request.getRolloutPercentage());

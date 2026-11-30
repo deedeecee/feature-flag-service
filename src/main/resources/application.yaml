@@ -38,6 +38,15 @@ spring:
 feature-flags:
   admin-api-key: ${ADMIN_API_KEY:dev-admin-key}
   client-api-key: ${CLIENT_API_KEY:dev-client-key}
+  cache:
+    ttl-seconds: ${FLAG_CACHE_TTL_SECONDS:3600}
+  sse:
+    timeout-ms: ${SSE_TIMEOUT_MS:0}
+    heartbeat-ms: ${SSE_HEARTBEAT_MS:15000}
+
+springdoc:
+  api-docs:
+    path: /api-docs
 
 management:
   endpoints:

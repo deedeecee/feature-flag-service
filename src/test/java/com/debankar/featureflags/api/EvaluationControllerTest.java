@@ -11,6 +11,8 @@ import com.debankar.featureflags.engine.RuleMatcherService;
 import com.debankar.featureflags.engine.VariantSelector;
 import com.debankar.featureflags.persistence.FlagEntity;
 import com.debankar.featureflags.persistence.FlagRepository;
+import jakarta.validation.Validation;
+import jakarta.validation.Validator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -41,13 +43,16 @@ class EvaluationControllerTest {
             new RuleMatcherService(), new PercentageRoller(), new VariantSelector());
     private final FlagMapper flagMapper = new FlagMapper();
 
+    private final Validator validator =
+            Validation.buildDefaultValidatorFactory().getValidator();
+
     private MockMvc mockMvc;
 
     @BeforeEach
     void setUp() {
         EvaluationController controller = new EvaluationController(
                 flagCacheService, flagRepository, flagEvaluator, flagMapper, impressionLogger,
-                metricsService);
+                metricsService, validator);
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
@@ -95,7 +100,7 @@ class EvaluationControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.enabled").value(true));
 
-        verify(flagCacheService).putFlag(any());
+        verify(flagCacheService).putFlagIfAbsent(any());
     }
 
     @Test
@@ -178,6 +183,52 @@ class EvaluationControllerTest {
         mockMvc.perform(post("/evaluate")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"flagKey\":\"checkout-v2\",\"userId\":\"" + longUser + "\"}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void batchRejectsMoreThanTheMaximumNumberOfRequests() throws Exception {
+        StringBuilder body = new StringBuilder("[");
+        for (int i = 0; i <= EvaluationController.MAX_BATCH_SIZE; i++) {
+            if (i > 0) body.append(',');
+            body.append("{\"flagKey\":\"checkout-v2\",\"userId\":\"user-").append(i).append("\"}");
+        }
+        body.append(']');
+
+        mockMvc.perform(post("/evaluate/batch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body.toString()))
+                .andExpect(status().isBadRequest());
+
+        verifyNoInteractions(flagCacheService);
+    }
+
+    @Test
+    void batchRejectsAnEmptyList() throws Exception {
+        mockMvc.perform(post("/evaluate/batch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("[]"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void batchValidatesEveryElement() throws Exception {
+        String body = "[{\"flagKey\":\"checkout-v2\",\"userId\":\"\"}]";
+
+        mockMvc.perform(post("/evaluate/batch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Validation failed"));
+
+        verifyNoInteractions(flagCacheService);
+    }
+
+    @Test
+    void batchRejectsANullEntry() throws Exception {
+        mockMvc.perform(post("/evaluate/batch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("[null]"))
                 .andExpect(status().isBadRequest());
     }
 }
