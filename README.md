@@ -1,6 +1,6 @@
 # Feature Flag & A/B Testing Service
 
-A production-ready, self-hosted feature flag and A/B testing backend service built with **Spring Boot 3.4** and **Java 21**. Provides real-time flag evaluation, percentage-based rollouts, attribute-based user targeting, and consistent A/B variant assignment — all without any external SaaS dependency.
+A self-hosted feature flag and A/B testing backend service built with **Spring Boot 3.4** and **Java 21**. Provides real-time flag evaluation, percentage-based rollouts, attribute-based user targeting, and consistent A/B variant assignment — all without any external SaaS dependency.
 
 ---
 
@@ -22,6 +22,7 @@ A production-ready, self-hosted feature flag and A/B testing backend service bui
 - [Real-Time Updates via SSE](#real-time-updates-via-sse)
 - [Impression Analytics](#impression-analytics)
 - [Observability](#observability)
+- [Measured Performance](#measured-performance)
 - [Configuration Reference](#configuration-reference)
 - [Make Targets](#make-targets)
 - [Running Tests](#running-tests)
@@ -89,7 +90,8 @@ Admin PUT /admin/flags/{key}
   → FlagChangeListener receives message
   → Refreshes Redis cache
   → SseFlagBroadcaster pushes to all SSE clients
-  → Connected applications receive update in < 200ms
+  → Connected applications receive the update (median ≈ 59 ms, p95 ≈ 83 ms measured locally;
+    see [Measured Performance](#measured-performance))
 ```
 
 **Flag evaluation flow:**
@@ -383,7 +385,7 @@ make up    # builds Docker image and runs all three containers
 make down  # stops everything
 ```
 
-> Note: `make up` requires a `Dockerfile` to be present. The app service in `docker-compose.yml` is gated behind the `full` profile so it does not start with `make dev`.
+> Note: copy `.env.example` to `.env` first (Docker Compose reads it for the containerised app). The `Dockerfile` is a multi-stage build; the app service in `docker-compose.yml` is gated behind the `full` profile so it does not start with `make dev`.
 
 **Stopping the application:**
 
@@ -548,7 +550,7 @@ All evaluation endpoints require: `X-API-Key: dev-client-key`
 
 #### `POST /evaluate` — Evaluate a flag
 
-Evaluates a single flag for a given user context. Reads exclusively from Redis — never hits PostgreSQL at evaluation time. Falls back to PostgreSQL only on a cache miss, then warms the cache.
+Evaluates a single flag for a given user context. Reads the flag from Redis (cache-aside). On a cache miss it loads the flag from PostgreSQL and repopulates the cache without overwriting a newer value. If Redis is unavailable, evaluation falls back to PostgreSQL automatically (Redis errors are counted in `feature_flag_cache_error_total`).
 
 **Request body:**
 
@@ -644,7 +646,7 @@ data: {"id":"...","key":"homepage-ab-test","enabled":false,...}
 
 ## Flag Evaluation Logic
 
-The evaluator applies rules in strict priority order. The first matching rule wins and no further rules are checked.
+The evaluator applies four checks in strict order and returns at the first one that decides the result.
 
 ```
 1. KILLSWITCH     Is flag.enabled == false?
@@ -690,7 +692,7 @@ A flag becomes an A/B test when it has a `variants` array. Variant weights must 
 { "enabled": true, "variant": "control", "reason": "ROLLOUT" }
 ```
 
-The variant is selected using the same consistent hash as the rollout check — so a user always receives the same variant for the same flag, making experiment results reliable across sessions.
+The variant bucket is computed from its own salted hash (`flagKey:variant:userId`), independent of the rollout bucket, so ramping a rollout up or down never skews the variant split. A user always receives the same variant for the same flag across sessions, instances and restarts.
 
 **Multi-variant example:**
 
@@ -706,7 +708,7 @@ The variant is selected using the same consistent hash as the rollout check — 
 
 ## Targeting Rules
 
-Targeting rules allow flags to be enabled for specific users or segments regardless of the rollout percentage. Rules are evaluated in order — the first match wins.
+Targeting rules allow flags to be enabled for specific users or segments regardless of the rollout percentage. A user is targeted if **any** rule matches (rules are OR-ed). A targeted user is enabled with reason `TARGETED` and receives no variant.
 
 **Supported operators:**
 
@@ -759,7 +761,9 @@ When you open a `GET /stream` connection, the service maintains it indefinitely 
 
 1. Open the SSE stream in Postman (or `curl -H "X-API-Key: dev-client-key" http://localhost:8080/stream`) and keep it open.
 2. In a separate tab, update any flag via `PUT /admin/flags/{key}`.
-3. Watch the event appear in the SSE stream within milliseconds.
+3. Watch the event appear in the SSE stream (typically well under 100 ms on a local machine; see [Measured Performance](#measured-performance)).
+
+Events: `flag-change` (create or update, payload is the full flag), `flag-deleted` (payload `{"key": "..."}`), and a `: keep-alive` comment every 15 seconds so proxies do not close idle connections. Browsers' `EventSource` cannot send custom headers, so `/stream` also accepts the key as `?api_key=...`. The stream timeout is configurable (`SSE_TIMEOUT_MS`, default: never).
 
 **Under the hood:**
 
@@ -802,7 +806,7 @@ If the async executor queue fills up, impressions are dropped with a warning log
 curl http://localhost:8080/actuator/health
 ```
 
-Reports the status of PostgreSQL, Redis, disk space, and SSL.
+Without a key it returns only the overall status. With the admin key in `X-API-Key` it also reports the status of PostgreSQL, Redis and disk space.
 
 ### Prometheus metrics
 
@@ -814,9 +818,12 @@ curl http://localhost:8080/actuator/prometheus
 
 | Metric | Type | Description |
 |---|---|---|
-| `feature_flag_evaluation_latency_seconds` | Timer | End-to-end evaluation latency |
+| `feature_flag_evaluation_latency_seconds` | Timer (histogram) | Time to resolve (cache lookup included) and evaluate a flag |
 | `feature_flag_cache_hit_total` | Counter | Redis cache hits |
 | `feature_flag_cache_miss_total` | Counter | Redis cache misses (fallback to Postgres) |
+| `feature_flag_cache_error_total` | Counter | Redis errors handled by falling back to Postgres |
+| `feature_flag_impression_queue_size` | Gauge | Impressions waiting to be written |
+| `feature_flag_impression_dropped_total` | Counter | Impressions dropped because the queue was full |
 | `feature_flag_sse_connections_active` | Gauge | Current number of open SSE connections |
 
 ### Trace IDs
@@ -830,19 +837,61 @@ This lets you correlate a specific request across all log lines it touches.
 
 ---
 
+## Measured Performance
+
+All numbers below were measured on a single Windows development machine with the service, PostgreSQL, Redis and the load generator all running on it. They are local, single-instance figures, not capacity claims for production hardware. The scripts are in [`perf/`](perf/).
+
+| What | Result | How it was measured |
+|---|---|---|
+| Evaluation engine only | **≈ 265 ns** per evaluation | 3,000,000 evaluations, single thread, JIT-warm. A plain timing loop, not JMH (`EvaluatorTimingTest`, opt-in) |
+| End-to-end `POST /evaluate`, 20 virtual users, 30 s | **726 req/s**; avg 5.54 ms, median 5.02 ms, p95 **8.43 ms**, p99 **10.79 ms**, max 26.65 ms | k6, flag served from Redis, second (warm) run |
+| Server-side evaluation timer | **2.35 ms** average over 113,710 evaluations | `feature_flag_evaluation_latency_seconds` (cache lookup + evaluation), same session |
+| End-to-end, 100 virtual users, 30 s | **1,916 req/s**; avg 23.7 ms, p95 36.0 ms, p99 43.6 ms, max 87.3 ms | k6, same flag |
+| Change propagation (admin `PUT` sent → SSE event received) | median **59 ms**, p95 **83 ms**, min 40 ms, max 102 ms | 20 measured updates after 3 warm-up rounds, one instance; includes the `PUT` round trip |
+
+**Reading these numbers honestly**
+
+- The evaluation *engine* is sub-microsecond. The *service* is not sub-millisecond: each request adds an HTTP round trip, a Redis lookup and JSON parsing, and the load generator competes for the same CPU.
+- Load runs show a small error rate: 20 of 36,520 requests (0.05%) at 20 users and 41 of 105,637 (0.03%) at 100 users did not return 200. The cause has not been isolated yet.
+- Impression logging is best effort. At these rates the 4-thread writer cannot keep up: during the 20-user session 59,305 of 113,710 impressions (52%) were dropped and counted in `feature_flag_impression_dropped_total`. Evaluation latency is unaffected, but impression-based statistics are undercounted above roughly a few hundred evaluations per second per instance.
+- Propagation measures a single instance; with several instances the message also passes through Redis pub/sub to each one.
+
+**Reproducing**
+
+```bash
+# engine timing (opt-in test)
+./mvnw -B -ntp test -Dtiming=true -Dtest=EvaluatorTimingTest
+
+# end-to-end load (create a flag named load-exp first, then)
+docker run --rm -i grafana/k6 run - < perf/loadtest.js
+docker run --rm -i grafana/k6 run --vus 100 --duration 30s - < perf/loadtest.js
+
+# propagation (Windows PowerShell)
+powershell -NoProfile -ExecutionPolicy Bypass -File perf/propagation.ps1
+```
+
+---
+
 ## Configuration Reference
 
 All configuration is in `src/main/resources/application.yml`. Sensitive values are injected via environment variables with development defaults.
 
 | Property | Environment variable | Default | Description |
 |---|---|---|---|
-| `spring.datasource.url` | — | `jdbc:postgresql://localhost:5432/featureflags` | Postgres JDBC URL |
+| `spring.datasource.url` | `SPRING_DATASOURCE_URL` | `jdbc:postgresql://localhost:5432/featureflags` | Postgres JDBC URL |
 | `spring.datasource.username` | `DB_USERNAME` | `postgres` | Postgres username |
 | `spring.datasource.password` | `DB_PASSWORD` | `postgres` | Postgres password |
 | `spring.data.redis.host` | `REDIS_HOST` | `localhost` | Redis hostname |
 | `spring.data.redis.port` | `REDIS_PORT` | `6379` | Redis port |
 | `feature-flags.admin-api-key` | `ADMIN_API_KEY` | `dev-admin-key` | Key for admin endpoints |
 | `feature-flags.client-api-key` | `CLIENT_API_KEY` | `dev-client-key` | Key for client endpoints |
+| `feature-flags.fail-on-default-keys` | `FAIL_ON_DEFAULT_API_KEYS` | `false` | Refuse to start with the built-in dev keys (set `true` in production) |
+| `feature-flags.cache.ttl-seconds` | `FLAG_CACHE_TTL_SECONDS` | `3600` | Redis cache entry lifetime |
+| `feature-flags.sse.timeout-ms` | `SSE_TIMEOUT_MS` | `0` (never) | SSE connection timeout |
+| `feature-flags.sse.heartbeat-ms` | `SSE_HEARTBEAT_MS` | `15000` | Interval of the SSE keep-alive comment |
+| `feature-flags.impressions.retention-days` | `IMPRESSION_RETENTION_DAYS` | `30` | Impressions older than this are deleted nightly |
+
+> `.env` is read by **Docker Compose only** (the containerised app). When you start the app with `make run`, Spring Boot does not read `.env`; export the variables in your shell first (CMD: `set ADMIN_API_KEY=...`, Git Bash: `export ADMIN_API_KEY=...`) or the built-in dev keys apply.
 
 **Change a value for local dev** — edit `.env`:
 
@@ -876,57 +925,64 @@ CLIENT_API_KEY=my-custom-client-key
 
 ## Running Tests
 
-The test suite covers the full application — evaluation logic, caching, REST controllers, SSE broadcasting, Redis pub/sub, and metrics — using JUnit 5, Mockito, and Spring's `MockMvc`. It's a fast, fully self-contained unit/component suite: no Docker, no live Postgres or Redis instance required to run it.
+The suite combines fast unit and component tests (JUnit 5, Mockito, Spring `MockMvc`) with Testcontainers integration tests that start real PostgreSQL and Redis containers. The integration tests are skipped automatically when Docker is not available; CI runs them on every push.
 
 ```bash
 make test
 ```
 
-This runs `./mvnw test`, which also generates a JaCoCo coverage report as part of the `test` phase.
+This runs `./mvnw test`. Use `./mvnw verify` to also generate the JaCoCo report.
 
 **Test classes:**
 
 | Class | Package | What it tests |
 |---|---|---|
-| `FlagEvaluatorTest` | `engine` | All evaluation branches — killswitch, targeting, rollout, default, A/B |
-| `PercentageRollerTest` | `engine` | Consistent hashing — boundary conditions, stability, distribution |
-| `RuleMatcherServiceTest` | `engine` | All six targeting operators with matching and non-matching inputs |
+| `FlagEvaluatorTest` | `engine` | All evaluation branches: killswitch, targeting, rollout, default, A/B |
+| `PercentageRollerTest` | `engine` | Consistent hashing: boundary conditions, stability, distribution |
+| `RolloutVariantIndependenceTest` | `engine` | Rollout and variant together: even split at 10/20/50/100% rollout, monotonic ramps, stable variants |
+| `RuleMatcherServiceTest`, `RuleMatcherServiceNullSafetyTest` | `engine` | All six operators; rules with missing attribute, operator or value never throw |
 | `VariantSelectorTest` | `engine` | Stable variant assignment and weighted distribution across simulated users |
-| `FlagMapperTest` | `cache` | Entity ↔ domain mapping, including malformed/empty targeting rules and variants |
-| `FlagCacheServiceTest` | `cache` | Cache hit/miss paths, TTL on write, malformed-JSON handling, invalidation |
-| `AdminFlagControllerTest` | `api` | Full CRUD flow, validation, conflict/not-found handling, stats endpoint |
-| `EvaluationControllerTest` | `api` | Cache-hit and cache-miss evaluation paths, batch evaluation, validation |
-| `GlobalExceptionHandlerTest` | `api` | Every exception branch — not found, validation, malformed body, unexpected errors |
-| `SseFlagBroadcasterTest` | `sse` | Emitter registration, cleanup on completion/timeout/error, broadcast + stale-connection removal |
-| `FlagChangeListenerTest` | `pubsub` | Redis pub/sub message handling, including malformed payloads |
-| `FlagChangePublisherTest` | `pubsub` | Publish success path and serialization-failure handling |
-| `ImpressionLoggerTest` | `analytics` | Async impression logging, including repository failure handling |
-| `MetricsServiceTest` | `analytics` | Timer/counter recording and the active-connections gauge |
-| `FeatureFlagServiceApplicationTests` | (root) | Spring context loads successfully |
+| `EvaluationContextTest` | `domain` | Null attribute keys and values are dropped; attributes are immutable |
+| `FlagMapperTest` | `cache` | Entity ↔ domain mapping; malformed rules and variants are skipped, not thrown |
+| `FlagCacheServiceTest` | `cache` | Hit/miss, configurable TTL, set-if-absent, Redis failures treated as misses |
+| `FlagCacheWarmupTest` | `cache` | One bad flag or failing cache write does not stop startup |
+| `FlagDefinitionValidatorTest` | `api.validation` | Operators, required fields, weights summing to 100, unique names, no input echo |
+| `AdminFlagControllerTest` | `api` | CRUD, validation, conflicts, immutable keys, delete events |
+| `EvaluationControllerTest` | `api` | Cache hit/miss paths, latency metric, null attributes, batch limits and validation |
+| `GlobalExceptionHandlerTest` | `api` | Every exception branch |
+| `SseFlagBroadcasterTest` | `sse` | Emitter lifecycle, broadcast, deletion events, heartbeat, failing-emitter removal |
+| `FlagChangeListenerTest`, `FlagChangePublisherTest` | `pubsub` | Message handling incl. deletions and UTF-8; publish incl. Redis failure |
+| `ImpressionLoggerTest`, `ImpressionRetentionJobTest` | `analytics` | Async logging with failure handling; retention purge |
+| `MetricsServiceTest` | `analytics` | Timer, counters and gauge |
+| `SecurityConfigTest` | `config` | API-key filter: 401, roles, stream query parameter, constant-time compare, default-key guard |
+| `AsyncConfigTest` | `config` | Fixed pool, queue-depth gauge, dropped-impression counter |
+| `FeatureFlagServiceIntegrationTest` | `integration` | End to end on real Postgres and Redis: killswitch, rollout split, targeting, validation, delete, cache rebuild, auth |
+| `RedisOutageIntegrationTest` | `integration` | Redis stopped: evaluation and admin writes keep working from Postgres |
 
-**Current coverage (JaCoCo):** 89% instruction coverage, 66% branch coverage, across 73 tests.
+**Current coverage (JaCoCo, unit tests only):** 90% instruction coverage (353 of 3,553 missed) and 83% branch coverage (45 of 272 missed), across 152 tests. The integration tests are not included in this figure when Docker is unavailable to Maven (10 tests skipped); CI runs them.
 
 | Package | Instruction coverage | Notes |
 |---|---|---|
-| `engine`, `api`, `pubsub`, `analytics` | 93–100% | Core business logic — fully covered |
-| `cache`, `sse`, `api.dto` | 90–97% | Near-complete; a few edge cases untested |
-| `domain`, `persistence` | 80–87% | JPA entities and DTOs — plain getters/setters largely untested by design |
-| `config` | 56% | Spring wiring (`SecurityConfig`, `RedisConfig`, etc.) — intentionally untested; low risk relative to setup cost |
+| `api`, `api.dto` | 99–100% | Controllers and DTOs |
+| `analytics`, `cache`, `pubsub` | 96–97% | Metrics, cache, pub/sub |
+| `sse`, `engine`, `api.validation` | 90–92% | SSE, evaluation engine, validation |
+| `domain`, `persistence` | 80–88% | Plain model and entities |
+| `config` | 59% | Spring wiring; the API-key filter is tested, `RedisConfig` is not |
 
 ### Viewing the coverage report
 
-After `make test` (or `./mvnw test`) completes, open: `target/site/jacoco/index.html` in a browser for a full drill-down by package and class. Raw numbers are also in `target/site/jacoco/jacoco.csv`.
+After `./mvnw verify` completes, open `target/site/jacoco/index.html` in a browser for a drill-down by package and class. Raw numbers are in `target/site/jacoco/jacoco.csv`.
 
 ### Unit test output
 
-A successful run looks like:
+A successful run without Docker looks like:
 
 ```bash
-[INFO] Tests run: 73, Failures: 0, Errors: 0, Skipped: 0
-[INFO] ------------------------------------------------------------------------
+[WARNING] Tests run: 152, Failures: 0, Errors: 0, Skipped: 10
 [INFO] BUILD SUCCESS
-[INFO] ------------------------------------------------------------------------
 ```
+
+With Docker running, `Skipped` is 0.
 
 ---
 
