@@ -1,25 +1,22 @@
 package com.debankar.featureflags.engine;
 
 import com.debankar.featureflags.domain.Variant;
-import com.google.common.hash.Hashing;
 import org.springframework.stereotype.Component;
 
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 @Component
 public class VariantSelector {
+
+    /**
+     * The variant bucket is salted so it is independent of the rollout bucket.
+     * If both used the same input, every user enrolled by a partial rollout
+     * (bucket below the percentage) would fall in the first variant's range.
+     */
     public String select(String flagKey, String userId, List<Variant> variants) {
         if (variants == null || variants.isEmpty()) return null;
 
-        String input = flagKey + ":" + userId;
-
-        int hash = Hashing
-                    .murmur3_32_fixed()
-                    .hashString(input, StandardCharsets.UTF_8)
-                    .asInt();
-
-        int bucket = Math.abs(hash) % 100;
+        int bucket = Bucketing.bucket(flagKey + ":variant:" + userId);
 
         int cumulative = 0;
         for (Variant variant : variants) {

@@ -16,6 +16,13 @@ public class RuleMatcherService {
     }
 
     private boolean evaluate(TargetingRule rule, EvaluationContext ctx) {
+        if (rule == null
+                || rule.getAttribute() == null
+                || rule.getOperator() == null
+                || rule.getValue() == null) {
+            return false;
+        }
+
         Object raw = ctx.getAttribute(rule.getAttribute());
         if (raw == null) return false;
 

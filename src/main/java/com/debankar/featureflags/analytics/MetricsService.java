@@ -18,6 +18,7 @@ public class MetricsService {
     private Timer evaluationTimer;
     private Counter cacheMissCounter;
     private Counter cacheHitCounter;
+    private Counter cacheErrorCounter;
 
     public MetricsService(MeterRegistry meterRegistry,
                           SseFlagBroadcaster sseBroadcaster) {
@@ -28,7 +29,8 @@ public class MetricsService {
     @PostConstruct
     public void init() {
         evaluationTimer = Timer.builder("feature_flag.evaluation.latency")
-                .description("Time taken to evaluate a feature flag")
+                .description("Time to resolve (cache lookup included) and evaluate a flag")
+                .publishPercentileHistogram()
                 .register(meterRegistry);
 
         cacheMissCounter = Counter.builder("feature_flag.cache.miss")
@@ -37,6 +39,10 @@ public class MetricsService {
 
         cacheHitCounter = Counter.builder("feature_flag.cache.hit")
                 .description("Number of Redis cache hits")
+                .register(meterRegistry);
+
+        cacheErrorCounter = Counter.builder("feature_flag.cache.error")
+                .description("Number of Redis errors handled by falling back")
                 .register(meterRegistry);
 
         meterRegistry.gauge(
@@ -55,5 +61,9 @@ public class MetricsService {
 
     public void recordCacheHit() {
         cacheHitCounter.increment();
+    }
+
+    public void recordCacheError() {
+        cacheErrorCounter.increment();
     }
 }

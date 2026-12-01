@@ -8,11 +8,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.RedisTemplate;
 
 import java.time.OffsetDateTime;
 import java.util.UUID;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
@@ -49,6 +51,29 @@ class FlagChangePublisherTest {
         publisher.publish(flag);
 
         verify(redisTemplate, never()).convertAndSend(anyString(), anyString());
+    }
+
+    @Test
+    void publishDeletedSendsATombstoneToTheChangesChannel() throws Exception {
+        when(objectMapper.writeValueAsString(any(Object.class)))
+                .thenReturn("{\"type\":\"deleted\",\"key\":\"old-flag\"}");
+
+        publisher.publishDeleted("old-flag");
+
+        verify(redisTemplate).convertAndSend(
+                "flags:changes", "{\"type\":\"deleted\",\"key\":\"old-flag\"}");
+    }
+
+    @Test
+    void publishSwallowsARedisFailure() throws Exception {
+        Flag flag = sampleFlag();
+        when(objectMapper.writeValueAsString(flag)).thenReturn("{}");
+        doThrow(new RedisConnectionFailureException("redis down"))
+                .when(redisTemplate).convertAndSend(anyString(), anyString());
+
+        publisher.publish(flag);
+
+        verify(redisTemplate).convertAndSend("flags:changes", "{}");
     }
 
     private Flag sampleFlag() {

@@ -1,5 +1,6 @@
 package com.debankar.featureflags.api.dto;
 
+import com.debankar.featureflags.api.validation.ValidFlagDefinition;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -8,6 +9,7 @@ import jakarta.validation.constraints.Pattern;
 import java.util.List;
 import java.util.Map;
 
+@ValidFlagDefinition
 public class FlagRequest {
 
     @NotBlank(message = "Flag key is required")

@@ -68,4 +68,40 @@ class FlagChangeListenerTest {
         verify(flagCacheService, never()).putFlag(any());
         verify(sseBroadcaster, never()).broadcast(any());
     }
+
+    @Test
+    void deletionMessageInvalidatesTheCacheAndBroadcastsTheDeletion() {
+        when(message.getBody()).thenReturn(
+                "{\"type\":\"deleted\",\"key\":\"old-flag\"}".getBytes(StandardCharsets.UTF_8));
+
+        listener.onMessage(message, null);
+
+        verify(flagCacheService).invalidateFlag("old-flag");
+        verify(sseBroadcaster).broadcastDeleted("old-flag");
+        verify(flagCacheService, never()).putFlag(any());
+        verify(sseBroadcaster, never()).broadcast(any());
+    }
+
+    @Test
+    void deletionMessageWithoutAKeyIsIgnored() {
+        when(message.getBody()).thenReturn(
+                "{\"type\":\"deleted\"}".getBytes(StandardCharsets.UTF_8));
+
+        listener.onMessage(message, null);
+
+        verify(flagCacheService, never()).invalidateFlag(any());
+        verify(sseBroadcaster, never()).broadcastDeleted(any());
+    }
+
+    @Test
+    void messagesAreDecodedAsUtf8() {
+        String json = "{\"key\":\"caf\u00e9-flag\",\"name\":\"Caf\u00e9\",\"enabled\":true,\"rolloutPercentage\":10}";
+        when(message.getBody()).thenReturn(json.getBytes(StandardCharsets.UTF_8));
+
+        listener.onMessage(message, null);
+
+        ArgumentCaptor<Flag> captor = ArgumentCaptor.forClass(Flag.class);
+        verify(flagCacheService).putFlag(captor.capture());
+        assertThat(captor.getValue().getName()).isEqualTo("Caf\u00e9");
+    }
 }

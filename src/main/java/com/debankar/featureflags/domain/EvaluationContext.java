@@ -11,9 +11,21 @@ public class EvaluationContext {
     public EvaluationContext(String userId,
                              Map<String, Object> attributes) {
         this.userId     = userId;
-        this.attributes = attributes != null
-                ? Map.copyOf(attributes)
-                : Collections.emptyMap();
+        this.attributes = sanitize(attributes);
+    }
+
+    /**
+     * Copies the attributes, dropping null keys and values. {@code Map.copyOf}
+     * would throw a NullPointerException for them, turning a harmless client
+     * payload such as {"country": null} into an HTTP 500.
+     */
+    private static Map<String, Object> sanitize(Map<String, Object> source) {
+        if (source == null || source.isEmpty()) return Collections.emptyMap();
+        Map<String, Object> copy = new HashMap<>();
+        source.forEach((key, value) -> {
+            if (key != null && value != null) copy.put(key, value);
+        });
+        return Collections.unmodifiableMap(copy);
     }
 
     public EvaluationContext(String userId) {
@@ -25,11 +37,11 @@ public class EvaluationContext {
     public Map<String, Object> getAttributes() { return attributes; }
 
     public Object getAttribute(String key) {
-        return attributes.get(key);
+        return key == null ? null : attributes.get(key);
     }
 
     public boolean hasAttribute(String key) {
-        return attributes.containsKey(key);
+        return key != null && attributes.containsKey(key);
     }
 
     @Override
